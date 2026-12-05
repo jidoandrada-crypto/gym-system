@@ -1,0 +1,3 @@
+name = "gym-system"
+pages_build_output_dir = "../frontend/dist"
+compatibility_date = "2026-12-05"
