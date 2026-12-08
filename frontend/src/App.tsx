@@ -34,6 +34,30 @@ interface Payment {
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080/api'
 
+const DEMO_PLANS: MembershipPlan[] = [
+  { id: 'monthly', name: 'Monthly Plan', price: 1500, durationMonths: 1, type: 'MONTHLY', benefits: ['Full gym access', 'Valid for one month'] },
+  { id: 'quarterly', name: 'Quarterly Plan', price: 4500, durationMonths: 3, type: 'QUARTERLY', benefits: ['Full gym access', 'Valid for three months'] },
+  { id: 'annual', name: 'Annual Plan', price: 12000, durationMonths: 12, type: 'ANNUAL', benefits: ['Full gym access', 'Valid for twelve months'] },
+]
+
+const DEMO_MEMBERS: Member[] = [
+  { id: 'M1001', fullName: 'Gia Perez', role: 'MEMBER', membershipPlanId: 'monthly', membershipPlanName: 'Monthly Plan' },
+  { id: 'M1002', fullName: 'Martin Santos', role: 'MEMBER', membershipPlanId: 'annual', membershipPlanName: 'Annual Plan' },
+  { id: 'M1003', fullName: 'Dennis Gannulo', role: 'MEMBER', membershipPlanId: 'monthly', membershipPlanName: 'Monthly Plan' },
+  { id: 'M1004', fullName: 'Ray Santos', role: 'MEMBER', membershipPlanId: 'quarterly', membershipPlanName: 'Quarterly Plan' },
+  { id: 'M1005', fullName: 'Jean Dexter', role: 'MEMBER', membershipPlanId: 'monthly', membershipPlanName: 'Monthly Plan' },
+  { id: 'M1006', fullName: 'Julius Bellisario', role: 'MEMBER', membershipPlanId: 'monthly', membershipPlanName: 'Monthly Plan' },
+]
+
+const DEMO_PAYMENTS: Payment[] = [
+  { id: 'DEMO-M1001', memberId: 'M1001', memberName: 'Gia Perez', planName: 'Monthly Plan', paymentMethod: 'CASH', amount: 1500, status: 'PAID', createdAt: '2026-11-01T00:00:00Z' },
+  { id: 'DEMO-M1002', memberId: 'M1002', memberName: 'Martin Santos', planName: 'Annual Plan', paymentMethod: 'GCASH', amount: 12000, status: 'PAID', createdAt: '2026-11-02T00:00:00Z' },
+  { id: 'DEMO-M1003', memberId: 'M1003', memberName: 'Dennis Gannulo', planName: 'Monthly Plan', paymentMethod: 'GCASH', amount: 1500, status: 'PAID', createdAt: '2026-11-03T00:00:00Z' },
+  { id: 'DEMO-M1004', memberId: 'M1004', memberName: 'Ray Santos', planName: 'Quarterly Plan', paymentMethod: 'CARD', amount: 4500, status: 'PENDING', createdAt: '2026-11-04T00:00:00Z' },
+  { id: 'DEMO-M1005', memberId: 'M1005', memberName: 'Jean Dexter', planName: 'Monthly Plan', paymentMethod: 'CASH', amount: 1500, status: 'PAID', createdAt: '2026-11-05T00:00:00Z' },
+  { id: 'DEMO-M1006', memberId: 'M1006', memberName: 'Julius Bellisario', planName: 'Monthly Plan', paymentMethod: 'CASH', amount: 1500, status: 'PAID', createdAt: '2026-11-06T00:00:00Z' },
+]
+
 async function fetchApi<T>(path: string): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`)
   if (!response.ok) {
@@ -99,20 +123,23 @@ function Home({ navigate }: { navigate: (screen: Screen) => void }) {
 function Plans({ onBack }: { onBack: () => void }) {
   const [plans, setPlans] = useState<MembershipPlan[]>([])
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const [warning, setWarning] = useState('')
 
   useEffect(() => {
     fetchApi<MembershipPlan[]>('/plans')
       .then(setPlans)
-      .catch((reason: unknown) => setError(getErrorMessage(reason)))
+      .catch((reason: unknown) => {
+        setPlans(DEMO_PLANS)
+        setWarning(`${getErrorMessage(reason)}. Showing sample plans; changes are not saved.`)
+      })
       .finally(() => setLoading(false))
   }, [])
 
   return <main className="screen"><section className="panel wide-panel">
     <BackButton onClick={onBack} /><h2>PLAN MANAGEMENT</h2>
     {loading && <p>Loading plans…</p>}
-    {error && <p role="alert">Could not load plans: {error}</p>}
-    {!loading && !error && <div className="plan-grid">{plans.map(plan => <article className="plan-card" key={plan.id}>
+    {warning && <p role="status">Could not reach the API ({warning})</p>}
+    {!loading && <div className="plan-grid">{plans.map(plan => <article className="plan-card" key={plan.id}>
       <h3>{plan.type}</h3><strong>{formatCurrency(plan.price)}</strong>
       <p>Full gym access • {plan.durationMonths} {plan.durationMonths === 1 ? 'month' : 'months'}</p><button>EDIT PLAN</button>
     </article>)}</div>}
@@ -166,21 +193,34 @@ function Records({ onBack }: { onBack: () => void }) {
   const [members, setMembers] = useState<Member[]>([])
   const [payments, setPayments] = useState<Payment[]>([])
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const [warning, setWarning] = useState('')
   const tabs: RecordView[] = ['members','checkins','payments','expenses']
   const labels: Record<string,string> = {main:'GYM RECORDS',members:'Members',checkins:'Check-ins',payments:'Payments',expenses:'Expenses'}
   const expenseRows = [['Nov 01, 2026','Staff Pay','Marisol Plaza Realty','₱24,000.00'],['Nov 03, 2026','Electricity','Staff (4)','₱9,500.00'],['Nov 05, 2026','Water','Power Utility','₱2,500.00'],['Nov 10, 2026','Internet','Fiber Provider','₱1,500.00']]
 
   useEffect(() => {
-    Promise.all([
+    Promise.allSettled([
       fetchApi<Member[]>('/members'),
       fetchApi<Payment[]>('/payments'),
     ])
-      .then(([loadedMembers, loadedPayments]) => {
-        setMembers(loadedMembers)
-        setPayments(loadedPayments)
+      .then(([membersResult, paymentsResult]) => {
+        const unavailable: string[] = []
+        if (membersResult.status === 'fulfilled') {
+          setMembers(membersResult.value)
+        } else {
+          setMembers(DEMO_MEMBERS)
+          unavailable.push(`members (${getErrorMessage(membersResult.reason)})`)
+        }
+        if (paymentsResult.status === 'fulfilled') {
+          setPayments(paymentsResult.value)
+        } else {
+          setPayments(DEMO_PAYMENTS)
+          unavailable.push(`payments (${getErrorMessage(paymentsResult.reason)})`)
+        }
+        if (unavailable.length > 0) {
+          setWarning(`Could not reach ${unavailable.join(' and ')} API. Showing sample records; this is not live data.`)
+        }
       })
-      .catch((reason: unknown) => setError(getErrorMessage(reason)))
       .finally(() => setLoading(false))
   }, [])
 
@@ -191,7 +231,7 @@ function Records({ onBack }: { onBack: () => void }) {
   return <main className="screen"><section className="panel records-panel">
     <BackButton onClick={onBack} /><h2>{labels[view]}</h2>
     {loading && <p>Loading records…</p>}
-    {error && <p role="alert">Could not load records: {error}</p>}
+    {warning && <p role="status">{warning}</p>}
     {view==='main' ? <div className="record-grid">{tabs.map(t => <button key={t} onClick={() => setView(t)}>{labels[t].toUpperCase()}</button>)}</div> : <div className="record-layout">
       <nav className="record-tabs">{tabs.map(t => <button key={t} className={view===t?'active':''} onClick={() => setView(t)}>{labels[t]}</button>)}</nav>
       <div className="record-content">
