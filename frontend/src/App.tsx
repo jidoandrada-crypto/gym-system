@@ -1,17 +1,55 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 
 type Screen = 'home' | 'login' | 'plans' | 'camera' | 'maintenance' | 'records'
 type MaintenanceView = 'schedule' | 'equipment' | 'fault'
 type RecordView = 'main' | 'members' | 'checkins' | 'payments' | 'expenses'
 
-const memberRows = [
-  ['M1001','Gia Perez','Monthly Plan','Cash','₱1,500.00','Paid'],
-  ['M1002','Martin Santos','Annual Plan','GCash','₱12,000.00','Paid'],
-  ['M1003','Dennis Gannulo','Monthly Plan','GCash','₱1,500.00','Paid'],
-  ['M1004','Ray Santos','Quarterly Plan','Card','₱4,500.00','Pending'],
-  ['M1005','Jean Dexter','Monthly Plan','Cash','₱1,500.00','Paid'],
-  ['M1006','Julius Bellisario','Monthly Plan','Cash','₱1,500.00','Paid'],
-]
+interface MembershipPlan {
+  id: string
+  name: string
+  price: number
+  durationMonths: number
+  type: string
+  benefits: string[]
+}
+
+interface Member {
+  id: string
+  fullName: string
+  role: string
+  membershipPlanId: string
+  membershipPlanName: string
+}
+
+interface Payment {
+  id: string
+  memberId: string
+  memberName: string
+  planName: string
+  paymentMethod: string
+  amount: number
+  status: string
+  createdAt: string
+}
+
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080/api'
+
+async function fetchApi<T>(path: string): Promise<T> {
+  const response = await fetch(`${API_BASE_URL}${path}`)
+  if (!response.ok) {
+    const detail = await response.text()
+    throw new Error(detail || `API request failed (${response.status})`)
+  }
+  return response.json() as Promise<T>
+}
+
+function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'An unexpected error occurred'
+}
+
+function formatCurrency(amount: number): string {
+  return new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(amount)
+}
 
 function BackButton({ onClick }: { onClick: () => void }) {
   return <button className="back-button" onClick={onClick}>← &nbsp; BACK TO SITE</button>
@@ -59,16 +97,25 @@ function Home({ navigate }: { navigate: (screen: Screen) => void }) {
 }
 
 function Plans({ onBack }: { onBack: () => void }) {
-  const plans = [
-    ['MONTHLY', '₱1,500', 'Full gym access • 1 month'],
-    ['QUARTERLY', '₱4,500', 'Full gym access • 3 months'],
-    ['ANNUAL', '₱12,000', 'Full gym access • 12 months'],
-  ]
+  const [plans, setPlans] = useState<MembershipPlan[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    fetchApi<MembershipPlan[]>('/plans')
+      .then(setPlans)
+      .catch((reason: unknown) => setError(getErrorMessage(reason)))
+      .finally(() => setLoading(false))
+  }, [])
+
   return <main className="screen"><section className="panel wide-panel">
     <BackButton onClick={onBack} /><h2>PLAN MANAGEMENT</h2>
-    <div className="plan-grid">{plans.map(([name, price, detail]) => <article className="plan-card" key={name}>
-      <h3>{name}</h3><strong>{price}</strong><p>{detail}</p><button>EDIT PLAN</button>
-    </article>)}</div>
+    {loading && <p>Loading plans…</p>}
+    {error && <p role="alert">Could not load plans: {error}</p>}
+    {!loading && !error && <div className="plan-grid">{plans.map(plan => <article className="plan-card" key={plan.id}>
+      <h3>{plan.type}</h3><strong>{formatCurrency(plan.price)}</strong>
+      <p>Full gym access • {plan.durationMonths} {plan.durationMonths === 1 ? 'month' : 'months'}</p><button>EDIT PLAN</button>
+    </article>)}</div>}
   </section></main>
 }
 
@@ -116,17 +163,41 @@ function Maintenance({ onBack }: { onBack: () => void }) {
 
 function Records({ onBack }: { onBack: () => void }) {
   const [view, setView] = useState<RecordView>('main')
+  const [members, setMembers] = useState<Member[]>([])
+  const [payments, setPayments] = useState<Payment[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
   const tabs: RecordView[] = ['members','checkins','payments','expenses']
   const labels: Record<string,string> = {main:'GYM RECORDS',members:'Members',checkins:'Check-ins',payments:'Payments',expenses:'Expenses'}
   const expenseRows = [['Nov 01, 2026','Staff Pay','Marisol Plaza Realty','₱24,000.00'],['Nov 03, 2026','Electricity','Staff (4)','₱9,500.00'],['Nov 05, 2026','Water','Power Utility','₱2,500.00'],['Nov 10, 2026','Internet','Fiber Provider','₱1,500.00']]
+
+  useEffect(() => {
+    Promise.all([
+      fetchApi<Member[]>('/members'),
+      fetchApi<Payment[]>('/payments'),
+    ])
+      .then(([loadedMembers, loadedPayments]) => {
+        setMembers(loadedMembers)
+        setPayments(loadedPayments)
+      })
+      .catch((reason: unknown) => setError(getErrorMessage(reason)))
+      .finally(() => setLoading(false))
+  }, [])
+
+  const paidTotal = payments
+    .filter(payment => payment.status === 'PAID')
+    .reduce((total, payment) => total + payment.amount, 0)
+
   return <main className="screen"><section className="panel records-panel">
     <BackButton onClick={onBack} /><h2>{labels[view]}</h2>
+    {loading && <p>Loading records…</p>}
+    {error && <p role="alert">Could not load records: {error}</p>}
     {view==='main' ? <div className="record-grid">{tabs.map(t => <button key={t} onClick={() => setView(t)}>{labels[t].toUpperCase()}</button>)}</div> : <div className="record-layout">
       <nav className="record-tabs">{tabs.map(t => <button key={t} className={view===t?'active':''} onClick={() => setView(t)}>{labels[t]}</button>)}</nav>
       <div className="record-content">
-        {view==='members' && <><div className="summary"><span><b>Members</b>128</span><span><b>Net Profit</b>₱128,900.00</span></div><div className="table-wrap"><table><thead><tr><th>ID</th><th>Name</th><th>Plan</th><th>Method</th><th>Amount</th><th>Status</th></tr></thead><tbody>{memberRows.map(r => <tr key={r[0]}>{r.map(c => <td key={c}>{c}</td>)}</tr>)}</tbody></table></div></>}
-        {view==='checkins' && <div className="table-wrap"><table><thead><tr><th>ID</th><th>Name</th><th>Time</th><th>Checked out</th></tr></thead><tbody>{memberRows.slice(0,6).map((r,i)=><tr key={r[0]}><td>{r[0]}</td><td>{r[1]}</td><td>{['8:15 AM','8:30 AM','9:10 AM','7:45 PM','5:22 PM','5:00 PM'][i]}</td><td>{i%2?'Nov 16, 2026':'—'}</td></tr>)}</tbody></table></div>}
-        {view==='payments' && <div className="table-wrap"><table><thead><tr><th>ID</th><th>Name</th><th>Plan</th><th>Method</th><th>Amount</th><th>Status</th></tr></thead><tbody>{memberRows.map(r => <tr key={r[0]}>{r.map(c => <td key={c}>{c}</td>)}</tr>)}</tbody></table></div>}
+        {view==='members' && <><div className="summary"><span><b>Members</b>{members.length}</span><span><b>Paid Revenue</b>{formatCurrency(paidTotal)}</span></div><div className="table-wrap"><table><thead><tr><th>ID</th><th>Name</th><th>Plan</th><th>Role</th></tr></thead><tbody>{members.map(member => <tr key={member.id}><td>{member.id}</td><td>{member.fullName}</td><td>{member.membershipPlanName}</td><td>{member.role}</td></tr>)}</tbody></table></div></>}
+        {view==='checkins' && <div className="table-wrap"><table><thead><tr><th>ID</th><th>Name</th><th>Time</th><th>Checked out</th></tr></thead><tbody>{members.map((member,i)=><tr key={member.id}><td>{member.id}</td><td>{member.fullName}</td><td>{['8:15 AM','8:30 AM','9:10 AM','7:45 PM','5:22 PM','5:00 PM'][i % 6]}</td><td>{i%2?'Nov 16, 2026':'—'}</td></tr>)}</tbody></table></div>}
+        {view==='payments' && <div className="table-wrap"><table><thead><tr><th>ID</th><th>Name</th><th>Plan</th><th>Method</th><th>Amount</th><th>Status</th></tr></thead><tbody>{payments.map(payment => <tr key={payment.id}><td>{payment.memberId}</td><td>{payment.memberName}</td><td>{payment.planName}</td><td>{payment.paymentMethod}</td><td>{formatCurrency(payment.amount)}</td><td>{payment.status}</td></tr>)}</tbody></table></div>}
         {view==='expenses' && <div className="table-wrap"><table><thead><tr><th>Date</th><th>Category</th><th>Vendor</th><th>Amount</th></tr></thead><tbody>{expenseRows.map(r => <tr key={r[0]}>{r.map(c => <td key={c}>{c}</td>)}</tr>)}</tbody></table></div>}
       </div>
     </div>}
