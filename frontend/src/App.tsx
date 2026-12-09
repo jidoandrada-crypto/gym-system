@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 
 type Screen = 'home' | 'plans' | 'camera' | 'maintenance' | 'records' | 'accounts'
 type MaintenanceView = 'schedule' | 'equipment' | 'fault'
-type RecordView = 'main' | 'members' | 'checkins' | 'payments' | 'expenses'
+type RecordView = 'members' | 'checkins' | 'payments' | 'expenses'
 type AccountRole = 'ADMIN' | 'MANAGER' | 'MAINTENANCE'
 
 interface Account {
@@ -49,12 +49,13 @@ interface DemoData {
   planPrices: Record<string, number>
   addedMembers: Member[]
   addedPayments: Payment[]
+  cancelledMemberIds: string[]
 }
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080/api'
 const ACCOUNT_STORAGE_KEY = 'gym-system-demo-accounts'
 const DEMO_DATA_STORAGE_KEY = 'gym-system-demo-data'
-const EMPTY_DEMO_DATA: DemoData = { planPrices: {}, addedMembers: [], addedPayments: [] }
+const EMPTY_DEMO_DATA: DemoData = { planPrices: {}, addedMembers: [], addedPayments: [], cancelledMemberIds: [] }
 
 const DEMO_PLANS: MembershipPlan[] = [
   { id: 'monthly', name: 'Monthly Plan', price: 1500, durationMonths: 1, type: 'MONTHLY', benefits: ['Full gym access', 'Valid for one month'] },
@@ -122,7 +123,7 @@ function isPayment(value: unknown): value is Payment {
     && typeof payment.createdAt === 'string'
 }
 
-function isDemoData(value: unknown): value is DemoData {
+function hasValidDemoDataFields(value: unknown): value is Omit<DemoData, 'cancelledMemberIds'> {
   if (typeof value !== 'object' || value === null) return false
   const data = value as Record<string, unknown>
   const prices = data.planPrices
@@ -136,14 +137,28 @@ function isDemoData(value: unknown): value is DemoData {
     && data.addedPayments.every(isPayment)
 }
 
+function isDemoData(value: unknown): value is DemoData {
+  if (!hasValidDemoDataFields(value)) return false
+  const cancelledMemberIds = (value as Record<string, unknown>).cancelledMemberIds
+  return Array.isArray(cancelledMemberIds) && cancelledMemberIds.every(id => typeof id === 'string')
+}
+
+function isLegacyDemoData(value: unknown): value is Omit<DemoData, 'cancelledMemberIds'> {
+  return hasValidDemoDataFields(value)
+    && !Object.prototype.hasOwnProperty.call(value, 'cancelledMemberIds')
+}
+
 function readStoredDemoData(): DemoData {
   const stored = localStorage.getItem(DEMO_DATA_STORAGE_KEY)
   if (stored === null) return EMPTY_DEMO_DATA
   const parsed: unknown = JSON.parse(stored)
-  if (!isDemoData(parsed)) {
-    throw new Error('Saved demo plans or records are invalid. Clear this site’s local storage to continue.')
+  if (isDemoData(parsed)) {
+    return parsed
   }
-  return parsed
+  if (isLegacyDemoData(parsed)) {
+    return { ...parsed, cancelledMemberIds: [] }
+  }
+  throw new Error('Saved demo plans or records are invalid. Clear this site’s local storage to continue.')
 }
 
 function mergeById<T extends { id: string }>(records: T[], localRecords: T[]): T[] {
@@ -521,41 +536,54 @@ function Records({
   role,
   demoData,
   onBack,
+  onCancelMembership,
 }: {
   role: AccountRole
   demoData: DemoData
   onBack: () => void
+  onCancelMembership: (memberId: string) => void
 }) {
-  const [view, setView] = useState<RecordView>('main')
+  const [view, setView] = useState<RecordView>('members')
   const [members, setMembers] = useState<Member[]>([])
+  const [checkInMembers, setCheckInMembers] = useState<Member[]>([])
   const [payments, setPayments] = useState<Payment[]>([])
   const [loading, setLoading] = useState(true)
   const [warning, setWarning] = useState('')
+  const [memberToCancel, setMemberToCancel] = useState<Payment | null>(null)
+  const [cancelError, setCancelError] = useState('')
   const tabs: RecordView[] = role === 'ADMIN'
     ? ['members','checkins','payments','expenses']
     : ['members','checkins']
-  const labels: Record<string,string> = {main:'GYM RECORDS',members:'Members',checkins:'Check-ins',payments:'Payments',expenses:'Expenses'}
+  const labels: Record<RecordView,string> = {members:'Members',checkins:'Check-ins',payments:'Payments',expenses:'Expenses'}
   const expenseRows = [['Nov 01, 2026','Staff Pay','Marisol Plaza Realty','₱24,000.00'],['Nov 03, 2026','Electricity','Staff (4)','₱9,500.00'],['Nov 05, 2026','Water','Power Utility','₱2,500.00'],['Nov 10, 2026','Internet','Fiber Provider','₱1,500.00']]
 
   useEffect(() => {
+    const cancelledIds = new Set(demoData.cancelledMemberIds)
     Promise.allSettled([
       fetchApi<Member[]>('/members'),
       role === 'ADMIN' ? fetchApi<Payment[]>('/payments') : Promise.resolve([]),
     ])
       .then(([membersResult, paymentsResult]) => {
         const unavailable: string[] = []
+        let currentMembers: Member[]
         if (membersResult.status === 'fulfilled') {
-          setMembers(mergeById(membersResult.value, demoData.addedMembers))
+          currentMembers = membersResult.value
         } else {
-          setMembers(mergeById(DEMO_MEMBERS, demoData.addedMembers))
+          currentMembers = DEMO_MEMBERS
           unavailable.push(`members (${getErrorMessage(membersResult.reason)})`)
         }
+        setCheckInMembers(currentMembers.filter(member => !cancelledIds.has(member.id)))
+        setMembers(mergeById(currentMembers, demoData.addedMembers).filter(member => !cancelledIds.has(member.id)))
         if (role !== 'ADMIN') {
           setPayments([])
         } else if (paymentsResult.status === 'fulfilled') {
-          setPayments(mergeById(paymentsResult.value, demoData.addedPayments))
+          setPayments(mergeById(paymentsResult.value, demoData.addedPayments).map(payment => (
+            cancelledIds.has(payment.memberId) ? { ...payment, status: 'CANCELLED' } : payment
+          )))
         } else {
-          setPayments(mergeById(DEMO_PAYMENTS, demoData.addedPayments))
+          setPayments(mergeById(DEMO_PAYMENTS, demoData.addedPayments).map(payment => (
+            cancelledIds.has(payment.memberId) ? { ...payment, status: 'CANCELLED' } : payment
+          )))
           unavailable.push(`payments (${getErrorMessage(paymentsResult.reason)})`)
         }
         if (unavailable.length > 0) {
@@ -563,26 +591,63 @@ function Records({
         }
       })
       .finally(() => setLoading(false))
-  }, [role, demoData.addedMembers, demoData.addedPayments])
+  }, [role, demoData.addedMembers, demoData.addedPayments, demoData.cancelledMemberIds])
 
   const paidTotal = payments
     .filter(payment => payment.status === 'PAID')
     .reduce((total, payment) => total + payment.amount, 0)
 
+  const confirmCancellation = () => {
+    if (!memberToCancel) return
+    try {
+      onCancelMembership(memberToCancel.memberId)
+      setMembers(current => current.filter(member => member.id !== memberToCancel.memberId))
+      setCheckInMembers(current => current.filter(member => member.id !== memberToCancel.memberId))
+      setPayments(current => current.map(payment => (
+        payment.memberId === memberToCancel.memberId ? { ...payment, status: 'CANCELLED' } : payment
+      )))
+      setMemberToCancel(null)
+      setCancelError('')
+    } catch (reason: unknown) {
+      setCancelError(getErrorMessage(reason))
+    }
+  }
+
   return <main className="screen"><section className="panel records-panel">
     <BackButton onClick={onBack} /><h2>{labels[view]}</h2>
     {loading && <p>Loading records…</p>}
     {warning && <p role="status">{warning}</p>}
-    {view==='main' ? <div className="record-grid">{tabs.map(t => <button key={t} onClick={() => setView(t)}>{labels[t].toUpperCase()}</button>)}</div> : <div className="record-layout">
+    <div className="record-layout">
       <nav className="record-tabs">{tabs.map(t => <button key={t} className={view===t?'active':''} onClick={() => setView(t)}>{labels[t]}</button>)}</nav>
       <div className="record-content">
         {view==='members' && <><div className="summary"><span><b>Members</b>{members.length}</span>{role === 'ADMIN' && <span><b>Paid Revenue</b>{formatCurrency(paidTotal)}</span>}</div><div className="table-wrap"><table><thead><tr><th>ID</th><th>Name</th><th>Plan</th><th>Role</th></tr></thead><tbody>{members.map(member => <tr key={member.id}><td>{member.id}</td><td>{member.fullName}</td><td>{member.membershipPlanName}</td><td>{member.role}</td></tr>)}</tbody></table></div></>}
-        {view==='checkins' && <div className="table-wrap"><table><thead><tr><th>ID</th><th>Name</th><th>Time</th><th>Checked out</th></tr></thead><tbody>{members.map((member,i)=><tr key={member.id}><td>{member.id}</td><td>{member.fullName}</td><td>{['8:15 AM','8:30 AM','9:10 AM','7:45 PM','5:22 PM','5:00 PM'][i % 6]}</td><td>{i%2?'Nov 16, 2026':'—'}</td></tr>)}</tbody></table></div>}
-        {view==='payments' && <div className="table-wrap"><table><thead><tr><th>ID</th><th>Name</th><th>Plan</th><th>Method</th><th>Amount</th><th>Status</th></tr></thead><tbody>{payments.map(payment => <tr key={payment.id}><td>{payment.memberId}</td><td>{payment.memberName}</td><td>{payment.planName}</td><td>{payment.paymentMethod}</td><td>{formatCurrency(payment.amount)}</td><td>{payment.status}</td></tr>)}</tbody></table></div>}
+        {view==='checkins' && <div className="table-wrap"><table><thead><tr><th>ID</th><th>Name</th><th>Time</th><th>Checked out</th></tr></thead><tbody>{checkInMembers.map((member,i)=><tr key={member.id}><td>{member.id}</td><td>{member.fullName}</td><td>{['8:15 AM','8:30 AM','9:10 AM','7:45 PM','5:22 PM','5:00 PM'][i % 6]}</td><td>{i%2?'Nov 16, 2026':'—'}</td></tr>)}</tbody></table></div>}
+        {view==='payments' && <div className="table-wrap"><table><thead><tr><th>ID</th><th>Name</th><th>Plan</th><th>Method</th><th>Amount</th><th>Status</th><th>Membership</th></tr></thead><tbody>{payments.map(payment => {
+          const cancelled = demoData.cancelledMemberIds.includes(payment.memberId)
+          return <tr key={payment.id}><td>{payment.memberId}</td><td>{payment.memberName}</td><td>{payment.planName}</td><td>{payment.paymentMethod}</td><td>{formatCurrency(payment.amount)}</td><td>{payment.status}</td><td>{cancelled
+            ? 'Cancelled'
+            : <button className="cancel-membership-button" onClick={() => {
+              setCancelError('')
+              setMemberToCancel(payment)
+            }}>CANCEL MEMBERSHIP</button>}</td></tr>
+        })}</tbody></table></div>}
         {view==='expenses' && <div className="table-wrap"><table><thead><tr><th>Date</th><th>Category</th><th>Vendor</th><th>Amount</th></tr></thead><tbody>{expenseRows.map(r => <tr key={r[0]}>{r.map(c => <td key={c}>{c}</td>)}</tr>)}</tbody></table></div>}
       </div>
+    </div>
+  </section>
+    {memberToCancel && <div className="dialog-backdrop">
+      <section className="confirmation-dialog" role="alertdialog" aria-modal="true" aria-labelledby="cancel-membership-title">
+        <h2 id="cancel-membership-title">Cancel membership?</h2>
+        <p>Cancel {memberToCancel.memberName}’s membership and remove them from Members and Check-ins?</p>
+        <p>The payment record and {memberToCancel.paymentMethod} method will remain; its status will change to CANCELLED.</p>
+        {cancelError && <p role="alert">{cancelError}</p>}
+        <div className="confirmation-actions">
+          <button onClick={() => setMemberToCancel(null)}>KEEP MEMBERSHIP</button>
+          <button onClick={confirmCancellation}>CONFIRM CANCELLATION</button>
+        </div>
+      </section>
     </div>}
-  </section></main>
+  </main>
 }
 
 export default function App() {
@@ -651,6 +716,17 @@ export default function App() {
     })
   }
 
+  const cancelMembership = (memberId: string) => {
+    if (demoData.cancelledMemberIds.includes(memberId)) return
+    saveDemoData({
+      ...demoData,
+      cancelledMemberIds: [...demoData.cancelledMemberIds, memberId],
+      addedPayments: demoData.addedPayments.map(payment => (
+        payment.memberId === memberId ? { ...payment, status: 'CANCELLED' } : payment
+      )),
+    })
+  }
+
   const createAccount = async (username: string, password: string, role: Account['role']) => {
     if (accountStorageError) throw new Error(accountStorageError)
     if (username.toLowerCase() === 'admin' || accounts.some(account => account.username.toLowerCase() === username.toLowerCase())) {
@@ -697,7 +773,12 @@ export default function App() {
   />
   if (screen === 'camera') return <Camera onBack={() => setScreen('home')} />
   if (screen === 'maintenance') return <Maintenance onBack={() => setScreen('home')} />
-  if (screen === 'records') return <Records role={session.role} demoData={demoData} onBack={() => setScreen('home')} />
+  if (screen === 'records') return <Records
+    role={session.role}
+    demoData={demoData}
+    onBack={() => setScreen('home')}
+    onCancelMembership={cancelMembership}
+  />
   if (screen === 'accounts') return <AccountManagement
     accounts={accounts}
     storageError={accountStorageError}

@@ -31,8 +31,9 @@ Sign in as the demo admin and choose **Manage Accounts** to create Manager or Ma
 - **Maintenance:** Plan Management, Maintenance Guide, and only Members/Check-ins in Records.
 - Neither staff role sees the plan edit control, Payments, or Expenses.
 - Admins can edit plan prices. Admins and managers can add a member from a selected plan, including a payment method; the member and demo payment appear in Records.
+- Records opens directly to Members with one tab bar. Admins can cancel a membership from Payments; the member is removed from Members/Check-ins, while the payment and method remain with status `CANCELLED`.
 
-Accounts, plan price edits, and added member/payment records are saved in that browser only. These are frontend demo features, not secure authentication or backend authorization; the API does not enforce roles or receive these changes. Data does not sync between browsers or devices, and demo payments do not charge a real account. Do not use real or reused passwords.
+Accounts, plan price edits, added member/payment records, and membership cancellations are saved in that browser only. These are frontend demo features, not secure authentication or backend authorization; the API does not enforce roles or receive these changes. Data does not sync between browsers or devices, and demo payments do not charge a real account. Do not use real or reused passwords.
 
 ## Project Structure
 
