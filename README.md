@@ -30,6 +30,7 @@ Sign in as the demo admin and choose **Manage Accounts** to create Manager or Ma
 - **Manager:** Plan Management, Camera, Maintenance Guide, and only Members/Check-ins in Records.
 - **Maintenance:** Plan Management, Maintenance Guide, and only Members/Check-ins in Records.
 - Neither staff role sees the plan edit control, Payments, or Expenses.
+- Admins can reset passwords for the admin, manager, and maintenance accounts from Manage Accounts.
 - Admins can edit plan prices. Admins and managers can add a member from a selected plan, including a payment method; the member and demo payment appear in Records.
 - Records opens directly to Members with one tab bar. Admins can cancel a membership from Payments; the member is removed from Members/Check-ins, while the payment and method remain with status `CANCELLED`.
 

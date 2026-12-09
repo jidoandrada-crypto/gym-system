@@ -4,10 +4,11 @@ type Screen = 'home' | 'plans' | 'camera' | 'maintenance' | 'records' | 'account
 type MaintenanceView = 'schedule' | 'equipment' | 'fault'
 type RecordView = 'members' | 'checkins' | 'payments' | 'expenses'
 type AccountRole = 'ADMIN' | 'MANAGER' | 'MAINTENANCE'
+type StaffRole = Exclude<AccountRole, 'ADMIN'>
 
 interface Account {
   username: string
-  role: Exclude<AccountRole, 'ADMIN'>
+  role: AccountRole
   salt: string
   passwordHash: string
 }
@@ -84,8 +85,13 @@ const DEMO_PAYMENTS: Payment[] = [
 function isStoredAccount(value: unknown): value is Account {
   if (typeof value !== 'object' || value === null) return false
   const account = value as Record<string, unknown>
+  const isAdmin = account.role === 'ADMIN' && account.username === 'admin'
+  const isStaff = (account.role === 'MANAGER' || account.role === 'MAINTENANCE')
+    && typeof account.username === 'string'
+    && account.username.toLowerCase() !== 'admin'
   return typeof account.username === 'string'
-    && (account.role === 'MANAGER' || account.role === 'MAINTENANCE')
+    && /^[a-zA-Z0-9._-]{3,30}$/.test(account.username)
+    && (isAdmin || isStaff)
     && typeof account.salt === 'string'
     && typeof account.passwordHash === 'string'
 }
@@ -94,7 +100,8 @@ function readStoredAccounts(): Account[] {
   const stored = localStorage.getItem(ACCOUNT_STORAGE_KEY)
   if (stored === null) return []
   const parsed: unknown = JSON.parse(stored)
-  if (!Array.isArray(parsed) || !parsed.every(isStoredAccount)) {
+  if (!Array.isArray(parsed) || !parsed.every(isStoredAccount)
+    || new Set(parsed.map(account => account.username.toLowerCase())).size !== parsed.length) {
     throw new Error('Saved demo accounts are invalid. Clear this site’s local storage to continue.')
   }
   return parsed
@@ -226,8 +233,16 @@ function Login({
     setSubmitting(true)
     setError('')
     try {
-      if (username.trim().toLowerCase() === 'admin' && password === 'password') {
-        onSuccess({ username: 'admin', role: 'ADMIN' })
+      if (username.trim().toLowerCase() === 'admin') {
+        const adminAccount = accounts.find(account => account.role === 'ADMIN')
+        const passwordMatches = adminAccount
+          ? await hashPassword(password, adminAccount.salt) === adminAccount.passwordHash
+          : password === 'password'
+        if (passwordMatches) {
+          onSuccess({ username: 'admin', role: 'ADMIN' })
+          return
+        }
+        setError('Incorrect username or password')
         return
       }
       const account = accounts.find(saved => saved.username.toLowerCase() === username.trim().toLowerCase())
@@ -303,18 +318,30 @@ function AccountManagement({
   storageError,
   onBack,
   onCreate,
+  onResetPassword,
 }: {
   accounts: Account[]
   storageError: string
   onBack: () => void
-  onCreate: (username: string, password: string, role: Account['role']) => Promise<void>
+  onCreate: (username: string, password: string, role: StaffRole) => Promise<void>
+  onResetPassword: (username: string, password: string) => Promise<void>
 }) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
-  const [role, setRole] = useState<Account['role']>('MANAGER')
+  const [role, setRole] = useState<StaffRole>('MANAGER')
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [saving, setSaving] = useState(false)
+  const [resettingUsername, setResettingUsername] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [resetError, setResetError] = useState('')
+  const [resetSuccess, setResetSuccess] = useState('')
+  const [resetting, setResetting] = useState(false)
+  const accountRows: Pick<Account, 'username' | 'role'>[] = [
+    { username: 'admin', role: 'ADMIN' },
+    ...accounts.filter(account => account.role !== 'ADMIN'),
+  ]
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -342,6 +369,32 @@ function AccountManagement({
     }
   }
 
+  const handleResetPassword = async (event: FormEvent<HTMLFormElement>, accountUsername: string) => {
+    event.preventDefault()
+    setResetError('')
+    setResetSuccess('')
+    if (newPassword.length < 8) {
+      setResetError('Password must be at least 8 characters.')
+      return
+    }
+    if (newPassword !== confirmPassword) {
+      setResetError('The passwords do not match.')
+      return
+    }
+    setResetting(true)
+    try {
+      await onResetPassword(accountUsername, newPassword)
+      setResettingUsername('')
+      setNewPassword('')
+      setConfirmPassword('')
+      setResetSuccess(`Password reset for ${accountUsername}.`)
+    } catch (reason: unknown) {
+      setResetError(getErrorMessage(reason))
+    } finally {
+      setResetting(false)
+    }
+  }
+
   return <main className="screen"><section className="panel accounts-panel">
     <BackButton onClick={onBack} /><h2>MANAGE ACCOUNTS</h2>
     <p className="demo-notice">Demo accounts are stored in this browser only. Role restrictions apply to the interface, not the backend API.</p>
@@ -352,7 +405,7 @@ function AccountManagement({
       <label htmlFor="new-password">TEMPORARY PASSWORD</label>
       <input id="new-password" type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="new-password" required />
       <label htmlFor="new-role">ACCOUNT TYPE</label>
-      <select id="new-role" value={role} onChange={event => setRole(event.target.value as Account['role'])}>
+      <select id="new-role" value={role} onChange={event => setRole(event.target.value as StaffRole)}>
         <option value="MANAGER">Manager</option>
         <option value="MAINTENANCE">Maintenance</option>
       </select>
@@ -360,10 +413,28 @@ function AccountManagement({
       {success && <p role="status">{success}</p>}
       <button type="submit" disabled={saving || Boolean(storageError)}>{saving ? 'CREATING…' : 'CREATE ACCOUNT'}</button>
     </form>
-    <h3>Created accounts in this browser</h3>
-    {accounts.length === 0
-      ? <p>No manager or maintenance accounts have been created.</p>
-      : <ul className="account-list">{accounts.map(account => <li key={account.username}><span>{account.username}</span><strong>{account.role}</strong></li>)}</ul>}
+    <h3>Accounts in this browser</h3>
+    {resetError && <p role="alert">{resetError}</p>}
+    {resetSuccess && <p role="status">{resetSuccess}</p>}
+    <ul className="account-list">{accountRows.map(account => <li key={account.username}>
+      <div className="account-row-details"><span>{account.username}</span><strong>{account.role}</strong></div>
+      {resettingUsername === account.username
+        ? <form className="account-reset-form" onSubmit={event => handleResetPassword(event, account.username)}>
+          <label htmlFor={`reset-password-${account.username}`}>NEW PASSWORD</label>
+          <input id={`reset-password-${account.username}`} type="password" value={newPassword} onChange={event => setNewPassword(event.target.value)} autoComplete="new-password" required />
+          <label htmlFor={`confirm-password-${account.username}`}>CONFIRM NEW PASSWORD</label>
+          <input id={`confirm-password-${account.username}`} type="password" value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} autoComplete="new-password" required />
+          <button type="submit" disabled={resetting || Boolean(storageError)}>{resetting ? 'RESETTING…' : 'SAVE NEW PASSWORD'}</button>
+          <button type="button" onClick={() => setResettingUsername('')}>CANCEL</button>
+        </form>
+        : <button type="button" disabled={Boolean(storageError)} onClick={() => {
+          setResettingUsername(account.username)
+          setNewPassword('')
+          setConfirmPassword('')
+          setResetError('')
+          setResetSuccess('')
+        }}>RESET PASSWORD</button>}
+    </li>)}</ul>
   </section></main>
 }
 
@@ -727,14 +798,7 @@ export default function App() {
     })
   }
 
-  const createAccount = async (username: string, password: string, role: Account['role']) => {
-    if (accountStorageError) throw new Error(accountStorageError)
-    if (username.toLowerCase() === 'admin' || accounts.some(account => account.username.toLowerCase() === username.toLowerCase())) {
-      throw new Error('That username is already in use.')
-    }
-    const salt = createSalt()
-    const account: Account = { username, role, salt, passwordHash: await hashPassword(password, salt) }
-    const updatedAccounts = [...accounts, account]
+  const persistAccounts = (updatedAccounts: Account[]) => {
     try {
       localStorage.setItem(ACCOUNT_STORAGE_KEY, JSON.stringify(updatedAccounts))
     } catch (reason: unknown) {
@@ -743,6 +807,37 @@ export default function App() {
       throw new Error(`Could not save this account: ${message}`)
     }
     setAccounts(updatedAccounts)
+  }
+
+  const createAccount = async (username: string, password: string, role: StaffRole) => {
+    if (accountStorageError) throw new Error(accountStorageError)
+    if (username.toLowerCase() === 'admin' || accounts.some(account => account.username.toLowerCase() === username.toLowerCase())) {
+      throw new Error('That username is already in use.')
+    }
+    const salt = createSalt()
+    const account: Account = { username, role, salt, passwordHash: await hashPassword(password, salt) }
+    persistAccounts([...accounts, account])
+  }
+
+  const resetAccountPassword = async (username: string, password: string) => {
+    if (accountStorageError) throw new Error(accountStorageError)
+    const existingAccount = accounts.find(account => account.username.toLowerCase() === username.toLowerCase())
+    if (username.toLowerCase() !== 'admin' && !existingAccount) {
+      throw new Error('Account not found.')
+    }
+    const accountUsername = existingAccount?.username ?? 'admin'
+    const role = existingAccount?.role ?? 'ADMIN'
+    const salt = createSalt()
+    const updatedAccount: Account = {
+      username: accountUsername,
+      role,
+      salt,
+      passwordHash: await hashPassword(password, salt),
+    }
+    persistAccounts([
+      ...accounts.filter(account => account.username.toLowerCase() !== accountUsername.toLowerCase()),
+      updatedAccount,
+    ])
   }
 
   const logout = () => {
@@ -784,6 +879,7 @@ export default function App() {
     storageError={accountStorageError}
     onBack={() => setScreen('home')}
     onCreate={createAccount}
+    onResetPassword={resetAccountPassword}
   />
   return <Home session={session} navigate={setScreen} onLogout={logout} />
 }
