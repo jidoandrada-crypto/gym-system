@@ -23,6 +23,16 @@ Username: admin
 Password: password
 ```
 
+### Demo staff accounts
+
+Sign in as the demo admin and choose **Manage Accounts** to create Manager or Maintenance accounts. Accounts are stored in the browser that created them.
+
+- **Manager:** Plan Management, Camera, Maintenance Guide, and only Members/Check-ins in Records.
+- **Maintenance:** Plan Management, Maintenance Guide, and only Members/Check-ins in Records.
+- Neither staff role sees the plan edit control, Payments, or Expenses.
+
+These are frontend demo restrictions, not secure authentication or backend authorization. The API does not enforce these roles, and accounts do not sync between browsers or devices. Do not use real or reused passwords.
+
 ## Project Structure
 
 ```text

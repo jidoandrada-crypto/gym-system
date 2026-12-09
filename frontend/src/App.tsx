@@ -1,8 +1,21 @@
 import { useEffect, useState, type FormEvent } from 'react'
 
-type Screen = 'home' | 'login' | 'plans' | 'camera' | 'maintenance' | 'records'
+type Screen = 'home' | 'plans' | 'camera' | 'maintenance' | 'records' | 'accounts'
 type MaintenanceView = 'schedule' | 'equipment' | 'fault'
 type RecordView = 'main' | 'members' | 'checkins' | 'payments' | 'expenses'
+type AccountRole = 'ADMIN' | 'MANAGER' | 'MAINTENANCE'
+
+interface Account {
+  username: string
+  role: Exclude<AccountRole, 'ADMIN'>
+  salt: string
+  passwordHash: string
+}
+
+interface Session {
+  username: string
+  role: AccountRole
+}
 
 interface MembershipPlan {
   id: string
@@ -33,6 +46,7 @@ interface Payment {
 }
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080/api'
+const ACCOUNT_STORAGE_KEY = 'gym-system-demo-accounts'
 
 const DEMO_PLANS: MembershipPlan[] = [
   { id: 'monthly', name: 'Monthly Plan', price: 1500, durationMonths: 1, type: 'MONTHLY', benefits: ['Full gym access', 'Valid for one month'] },
@@ -58,6 +72,45 @@ const DEMO_PAYMENTS: Payment[] = [
   { id: 'DEMO-M1006', memberId: 'M1006', memberName: 'Julius Bellisario', planName: 'Monthly Plan', paymentMethod: 'CASH', amount: 1500, status: 'PAID', createdAt: '2026-11-06T00:00:00Z' },
 ]
 
+function isStoredAccount(value: unknown): value is Account {
+  if (typeof value !== 'object' || value === null) return false
+  const account = value as Record<string, unknown>
+  return typeof account.username === 'string'
+    && (account.role === 'MANAGER' || account.role === 'MAINTENANCE')
+    && typeof account.salt === 'string'
+    && typeof account.passwordHash === 'string'
+}
+
+function readStoredAccounts(): Account[] {
+  const stored = localStorage.getItem(ACCOUNT_STORAGE_KEY)
+  if (stored === null) return []
+  const parsed: unknown = JSON.parse(stored)
+  if (!Array.isArray(parsed) || !parsed.every(isStoredAccount)) {
+    throw new Error('Saved demo accounts are invalid. Clear this site’s local storage to continue.')
+  }
+  return parsed
+}
+
+async function hashPassword(password: string, salt: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits'],
+  )
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: new TextEncoder().encode(salt), iterations: 120_000, hash: 'SHA-256' },
+    key,
+    256,
+  )
+  return Array.from(new Uint8Array(bits), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+function createSalt(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
 async function fetchApi<T>(path: string): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`)
   if (!response.ok) {
@@ -79,48 +132,167 @@ function BackButton({ onClick }: { onClick: () => void }) {
   return <button className="back-button" onClick={onClick}>← &nbsp; BACK TO SITE</button>
 }
 
-function Login({ onBack, onSuccess }: { onBack: () => void; onSuccess: () => void }) {
+function Login({
+  accounts,
+  storageError,
+  onSuccess,
+}: {
+  accounts: Account[]
+  storageError: string
+  onSuccess: (session: Session) => void
+}) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
+  const [submitting, setSubmitting] = useState(false)
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (username === 'admin' && password === 'password') {
-      setError('')
-      onSuccess()
-      return
+    setSubmitting(true)
+    setError('')
+    try {
+      if (username.trim().toLowerCase() === 'admin' && password === 'password') {
+        onSuccess({ username: 'admin', role: 'ADMIN' })
+        return
+      }
+      const account = accounts.find(saved => saved.username.toLowerCase() === username.trim().toLowerCase())
+      if (account && await hashPassword(password, account.salt) === account.passwordHash) {
+        onSuccess({ username: account.username, role: account.role })
+        return
+      }
+      setError('Incorrect username or password')
+    } catch (reason: unknown) {
+      setError(`Could not verify this account: ${getErrorMessage(reason)}`)
+    } finally {
+      setSubmitting(false)
     }
-    setError('Incorrect username or password')
   }
 
   return <main className="screen login-screen"><section className="panel login-panel">
-    <BackButton onClick={onBack} />
     <h1>Welcome</h1>
+    <p className="demo-notice">Demo access only. Accounts are saved in this browser and do not provide secure access control.</p>
+    {storageError && <p className="login-error" role="alert">Could not load saved accounts: {storageError}</p>}
     <form onSubmit={handleSubmit}>
       <label htmlFor="username">USERNAME</label>
       <input id="username" aria-label="Username" placeholder="Enter username" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" />
       <label htmlFor="password">PASSWORD</label>
       <input id="password" aria-label="Password" type="password" placeholder="Enter password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" />
       {error && <p className="login-error" role="alert">{error}</p>}
-      <button className="login-button" type="submit">LOG IN</button>
+      <button className="login-button" type="submit" disabled={submitting}>{submitting ? 'PLEASE WAIT…' : 'LOG IN'}</button>
     </form>
   </section></main>
 }
 
-function Home({ navigate }: { navigate: (screen: Screen) => void }) {
+function Home({
+  session,
+  navigate,
+  onLogout,
+}: {
+  session: Session
+  navigate: (screen: Screen) => void
+  onLogout: () => void
+}) {
+  const items: { screen: Screen; label: string }[] = session.role === 'ADMIN'
+    ? [
+      { screen: 'plans', label: 'PLAN MANAGEMENT' },
+      { screen: 'camera', label: 'CAMERA' },
+      { screen: 'maintenance', label: 'MAINTENANCE GUIDE' },
+      { screen: 'records', label: 'RECORDS' },
+      { screen: 'accounts', label: 'MANAGE ACCOUNTS' },
+    ]
+    : session.role === 'MANAGER'
+      ? [
+        { screen: 'plans', label: 'PLAN MANAGEMENT' },
+        { screen: 'camera', label: 'CAMERA' },
+        { screen: 'maintenance', label: 'MAINTENANCE GUIDE' },
+        { screen: 'records', label: 'RECORDS' },
+      ]
+      : [
+        { screen: 'plans', label: 'PLAN MANAGEMENT' },
+        { screen: 'maintenance', label: 'MAINTENANCE GUIDE' },
+        { screen: 'records', label: 'RECORDS' },
+      ]
+
   return <main className="screen home-screen"><section className="panel home-panel">
     <h1>GYM<br />MANAGEMENT</h1>
+    <p className="signed-in-as">Signed in as {session.username} · {session.role}</p>
     <div className="home-grid">
-      <button onClick={() => navigate('plans')}>PLAN<br />MANAGEMENT</button>
-      <button onClick={() => navigate('camera')}>CAMERA</button>
-      <button onClick={() => navigate('maintenance')}>MAINTENANCE<br />GUIDE</button>
-      <button onClick={() => navigate('records')}>RECORDS</button>
+      {items.map(item => <button key={item.screen} onClick={() => navigate(item.screen)}>{item.label}</button>)}
     </div>
+    <button className="logout-button" onClick={onLogout}>LOG OUT</button>
   </section></main>
 }
 
-function Plans({ onBack }: { onBack: () => void }) {
+function AccountManagement({
+  accounts,
+  storageError,
+  onBack,
+  onCreate,
+}: {
+  accounts: Account[]
+  storageError: string
+  onBack: () => void
+  onCreate: (username: string, password: string, role: Account['role']) => Promise<void>
+}) {
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [role, setRole] = useState<Account['role']>('MANAGER')
+  const [error, setError] = useState('')
+  const [success, setSuccess] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setError('')
+    setSuccess('')
+    const cleanUsername = username.trim()
+    if (!/^[a-zA-Z0-9._-]{3,30}$/.test(cleanUsername)) {
+      setError('Username must be 3–30 characters and use only letters, numbers, dots, underscores, or hyphens.')
+      return
+    }
+    if (password.length < 8) {
+      setError('Password must be at least 8 characters.')
+      return
+    }
+    setSaving(true)
+    try {
+      await onCreate(cleanUsername, password, role)
+      setUsername('')
+      setPassword('')
+      setSuccess(`Created ${role.toLowerCase()} account “${cleanUsername}”.`)
+    } catch (reason: unknown) {
+      setError(getErrorMessage(reason))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return <main className="screen"><section className="panel accounts-panel">
+    <BackButton onClick={onBack} /><h2>MANAGE ACCOUNTS</h2>
+    <p className="demo-notice">Demo accounts are stored in this browser only. Role restrictions apply to the interface, not the backend API.</p>
+    {storageError && <p role="alert">Could not load or save accounts: {storageError}</p>}
+    <form className="account-form" onSubmit={handleSubmit}>
+      <label htmlFor="new-username">USERNAME</label>
+      <input id="new-username" value={username} onChange={event => setUsername(event.target.value)} autoComplete="off" required />
+      <label htmlFor="new-password">TEMPORARY PASSWORD</label>
+      <input id="new-password" type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="new-password" required />
+      <label htmlFor="new-role">ACCOUNT TYPE</label>
+      <select id="new-role" value={role} onChange={event => setRole(event.target.value as Account['role'])}>
+        <option value="MANAGER">Manager</option>
+        <option value="MAINTENANCE">Maintenance</option>
+      </select>
+      {error && <p role="alert">{error}</p>}
+      {success && <p role="status">{success}</p>}
+      <button type="submit" disabled={saving || Boolean(storageError)}>{saving ? 'CREATING…' : 'CREATE ACCOUNT'}</button>
+    </form>
+    <h3>Created accounts in this browser</h3>
+    {accounts.length === 0
+      ? <p>No manager or maintenance accounts have been created.</p>
+      : <ul className="account-list">{accounts.map(account => <li key={account.username}><span>{account.username}</span><strong>{account.role}</strong></li>)}</ul>}
+  </section></main>
+}
+
+function Plans({ role, onBack }: { role: AccountRole; onBack: () => void }) {
   const [plans, setPlans] = useState<MembershipPlan[]>([])
   const [loading, setLoading] = useState(true)
   const [warning, setWarning] = useState('')
@@ -141,7 +313,8 @@ function Plans({ onBack }: { onBack: () => void }) {
     {warning && <p role="status">Could not reach the API ({warning})</p>}
     {!loading && <div className="plan-grid">{plans.map(plan => <article className="plan-card" key={plan.id}>
       <h3>{plan.type}</h3><strong>{formatCurrency(plan.price)}</strong>
-      <p>Full gym access • {plan.durationMonths} {plan.durationMonths === 1 ? 'month' : 'months'}</p><button>EDIT PLAN</button>
+      <p>Full gym access • {plan.durationMonths} {plan.durationMonths === 1 ? 'month' : 'months'}</p>
+      {role === 'ADMIN' && <button>EDIT PLAN</button>}
     </article>)}</div>}
   </section></main>
 }
@@ -188,20 +361,22 @@ function Maintenance({ onBack }: { onBack: () => void }) {
   </section></main>
 }
 
-function Records({ onBack }: { onBack: () => void }) {
+function Records({ role, onBack }: { role: AccountRole; onBack: () => void }) {
   const [view, setView] = useState<RecordView>('main')
   const [members, setMembers] = useState<Member[]>([])
   const [payments, setPayments] = useState<Payment[]>([])
   const [loading, setLoading] = useState(true)
   const [warning, setWarning] = useState('')
-  const tabs: RecordView[] = ['members','checkins','payments','expenses']
+  const tabs: RecordView[] = role === 'ADMIN'
+    ? ['members','checkins','payments','expenses']
+    : ['members','checkins']
   const labels: Record<string,string> = {main:'GYM RECORDS',members:'Members',checkins:'Check-ins',payments:'Payments',expenses:'Expenses'}
   const expenseRows = [['Nov 01, 2026','Staff Pay','Marisol Plaza Realty','₱24,000.00'],['Nov 03, 2026','Electricity','Staff (4)','₱9,500.00'],['Nov 05, 2026','Water','Power Utility','₱2,500.00'],['Nov 10, 2026','Internet','Fiber Provider','₱1,500.00']]
 
   useEffect(() => {
     Promise.allSettled([
       fetchApi<Member[]>('/members'),
-      fetchApi<Payment[]>('/payments'),
+      role === 'ADMIN' ? fetchApi<Payment[]>('/payments') : Promise.resolve([]),
     ])
       .then(([membersResult, paymentsResult]) => {
         const unavailable: string[] = []
@@ -211,7 +386,9 @@ function Records({ onBack }: { onBack: () => void }) {
           setMembers(DEMO_MEMBERS)
           unavailable.push(`members (${getErrorMessage(membersResult.reason)})`)
         }
-        if (paymentsResult.status === 'fulfilled') {
+        if (role !== 'ADMIN') {
+          setPayments([])
+        } else if (paymentsResult.status === 'fulfilled') {
           setPayments(paymentsResult.value)
         } else {
           setPayments(DEMO_PAYMENTS)
@@ -222,7 +399,7 @@ function Records({ onBack }: { onBack: () => void }) {
         }
       })
       .finally(() => setLoading(false))
-  }, [])
+  }, [role])
 
   const paidTotal = payments
     .filter(payment => payment.status === 'PAID')
@@ -235,7 +412,7 @@ function Records({ onBack }: { onBack: () => void }) {
     {view==='main' ? <div className="record-grid">{tabs.map(t => <button key={t} onClick={() => setView(t)}>{labels[t].toUpperCase()}</button>)}</div> : <div className="record-layout">
       <nav className="record-tabs">{tabs.map(t => <button key={t} className={view===t?'active':''} onClick={() => setView(t)}>{labels[t]}</button>)}</nav>
       <div className="record-content">
-        {view==='members' && <><div className="summary"><span><b>Members</b>{members.length}</span><span><b>Paid Revenue</b>{formatCurrency(paidTotal)}</span></div><div className="table-wrap"><table><thead><tr><th>ID</th><th>Name</th><th>Plan</th><th>Role</th></tr></thead><tbody>{members.map(member => <tr key={member.id}><td>{member.id}</td><td>{member.fullName}</td><td>{member.membershipPlanName}</td><td>{member.role}</td></tr>)}</tbody></table></div></>}
+        {view==='members' && <><div className="summary"><span><b>Members</b>{members.length}</span>{role === 'ADMIN' && <span><b>Paid Revenue</b>{formatCurrency(paidTotal)}</span>}</div><div className="table-wrap"><table><thead><tr><th>ID</th><th>Name</th><th>Plan</th><th>Role</th></tr></thead><tbody>{members.map(member => <tr key={member.id}><td>{member.id}</td><td>{member.fullName}</td><td>{member.membershipPlanName}</td><td>{member.role}</td></tr>)}</tbody></table></div></>}
         {view==='checkins' && <div className="table-wrap"><table><thead><tr><th>ID</th><th>Name</th><th>Time</th><th>Checked out</th></tr></thead><tbody>{members.map((member,i)=><tr key={member.id}><td>{member.id}</td><td>{member.fullName}</td><td>{['8:15 AM','8:30 AM','9:10 AM','7:45 PM','5:22 PM','5:00 PM'][i % 6]}</td><td>{i%2?'Nov 16, 2026':'—'}</td></tr>)}</tbody></table></div>}
         {view==='payments' && <div className="table-wrap"><table><thead><tr><th>ID</th><th>Name</th><th>Plan</th><th>Method</th><th>Amount</th><th>Status</th></tr></thead><tbody>{payments.map(payment => <tr key={payment.id}><td>{payment.memberId}</td><td>{payment.memberName}</td><td>{payment.planName}</td><td>{payment.paymentMethod}</td><td>{formatCurrency(payment.amount)}</td><td>{payment.status}</td></tr>)}</tbody></table></div>}
         {view==='expenses' && <div className="table-wrap"><table><thead><tr><th>Date</th><th>Category</th><th>Vendor</th><th>Amount</th></tr></thead><tbody>{expenseRows.map(r => <tr key={r[0]}>{r.map(c => <td key={c}>{c}</td>)}</tr>)}</tbody></table></div>}
@@ -245,11 +422,64 @@ function Records({ onBack }: { onBack: () => void }) {
 }
 
 export default function App() {
-  const [screen, setScreen] = useState<Screen>('login')
-  if (screen==='login') return <Login onBack={() => setScreen('home')} onSuccess={() => setScreen('home')} />
-  if (screen==='plans') return <Plans onBack={() => setScreen('home')} />
-  if (screen==='camera') return <Camera onBack={() => setScreen('home')} />
-  if (screen==='maintenance') return <Maintenance onBack={() => setScreen('home')} />
-  if (screen==='records') return <Records onBack={() => setScreen('home')} />
-  return <Home navigate={setScreen} />
+  const [screen, setScreen] = useState<Screen>('home')
+  const [session, setSession] = useState<Session | null>(null)
+  const [accounts, setAccounts] = useState<Account[]>([])
+  const [accountStorageError, setAccountStorageError] = useState('')
+
+  useEffect(() => {
+    try {
+      setAccounts(readStoredAccounts())
+    } catch (reason: unknown) {
+      setAccountStorageError(getErrorMessage(reason))
+    }
+  }, [])
+
+  const createAccount = async (username: string, password: string, role: Account['role']) => {
+    if (accountStorageError) throw new Error(accountStorageError)
+    if (username.toLowerCase() === 'admin' || accounts.some(account => account.username.toLowerCase() === username.toLowerCase())) {
+      throw new Error('That username is already in use.')
+    }
+    const salt = createSalt()
+    const account: Account = { username, role, salt, passwordHash: await hashPassword(password, salt) }
+    const updatedAccounts = [...accounts, account]
+    try {
+      localStorage.setItem(ACCOUNT_STORAGE_KEY, JSON.stringify(updatedAccounts))
+    } catch (reason: unknown) {
+      const message = getErrorMessage(reason)
+      setAccountStorageError(message)
+      throw new Error(`Could not save this account: ${message}`)
+    }
+    setAccounts(updatedAccounts)
+  }
+
+  const logout = () => {
+    setSession(null)
+    setScreen('home')
+  }
+
+  if (!session) {
+    return <Login
+      accounts={accounts}
+      storageError={accountStorageError}
+      onSuccess={signedIn => {
+        setSession(signedIn)
+        setScreen('home')
+      }}
+    />
+  }
+  if (screen === 'accounts' && session.role !== 'ADMIN') {
+    return <Home session={session} navigate={setScreen} onLogout={logout} />
+  }
+  if (screen === 'plans') return <Plans role={session.role} onBack={() => setScreen('home')} />
+  if (screen === 'camera') return <Camera onBack={() => setScreen('home')} />
+  if (screen === 'maintenance') return <Maintenance onBack={() => setScreen('home')} />
+  if (screen === 'records') return <Records role={session.role} onBack={() => setScreen('home')} />
+  if (screen === 'accounts') return <AccountManagement
+    accounts={accounts}
+    storageError={accountStorageError}
+    onBack={() => setScreen('home')}
+    onCreate={createAccount}
+  />
+  return <Home session={session} navigate={setScreen} onLogout={logout} />
 }
