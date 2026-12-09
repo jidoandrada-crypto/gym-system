@@ -54,6 +54,10 @@ button { cursor:pointer; }
 .plan-card strong { font-size:34px; }
 .plan-card p { min-height:50px; }
 .plan-card button { border:0; border-radius:16px; height:38px; padding:0 20px; background:#fff; font-weight:800; }
+.plan-action-form { display:flex; flex-direction:column; gap:8px; width:100%; margin-top:12px; }
+.plan-action-form label { text-align:left; font-size:10px; font-weight:800; letter-spacing:.6px; }
+.plan-action-form input,.plan-action-form select { min-height:38px; padding:0 10px; border:1px solid #d8a78b; border-radius:9px; background:#fff; color:#111827; }
+.plan-action-form button { min-height:36px; }
 
 .camera-panel { min-height:620px; padding:72px 42px 56px; }
 .camera-panel h2 { margin:0 0 18px; }

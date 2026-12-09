@@ -45,8 +45,16 @@ interface Payment {
   createdAt: string
 }
 
+interface DemoData {
+  planPrices: Record<string, number>
+  addedMembers: Member[]
+  addedPayments: Payment[]
+}
+
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080/api'
 const ACCOUNT_STORAGE_KEY = 'gym-system-demo-accounts'
+const DEMO_DATA_STORAGE_KEY = 'gym-system-demo-data'
+const EMPTY_DEMO_DATA: DemoData = { planPrices: {}, addedMembers: [], addedPayments: [] }
 
 const DEMO_PLANS: MembershipPlan[] = [
   { id: 'monthly', name: 'Monthly Plan', price: 1500, durationMonths: 1, type: 'MONTHLY', benefits: ['Full gym access', 'Valid for one month'] },
@@ -89,6 +97,58 @@ function readStoredAccounts(): Account[] {
     throw new Error('Saved demo accounts are invalid. Clear this site’s local storage to continue.')
   }
   return parsed
+}
+
+function isMember(value: unknown): value is Member {
+  if (typeof value !== 'object' || value === null) return false
+  const member = value as Record<string, unknown>
+  return typeof member.id === 'string'
+    && typeof member.fullName === 'string'
+    && typeof member.role === 'string'
+    && typeof member.membershipPlanId === 'string'
+    && typeof member.membershipPlanName === 'string'
+}
+
+function isPayment(value: unknown): value is Payment {
+  if (typeof value !== 'object' || value === null) return false
+  const payment = value as Record<string, unknown>
+  return typeof payment.id === 'string'
+    && typeof payment.memberId === 'string'
+    && typeof payment.memberName === 'string'
+    && typeof payment.planName === 'string'
+    && typeof payment.paymentMethod === 'string'
+    && typeof payment.amount === 'number'
+    && typeof payment.status === 'string'
+    && typeof payment.createdAt === 'string'
+}
+
+function isDemoData(value: unknown): value is DemoData {
+  if (typeof value !== 'object' || value === null) return false
+  const data = value as Record<string, unknown>
+  const prices = data.planPrices
+  return typeof prices === 'object'
+    && prices !== null
+    && !Array.isArray(prices)
+    && Object.values(prices).every(price => typeof price === 'number' && Number.isFinite(price) && price > 0)
+    && Array.isArray(data.addedMembers)
+    && data.addedMembers.every(isMember)
+    && Array.isArray(data.addedPayments)
+    && data.addedPayments.every(isPayment)
+}
+
+function readStoredDemoData(): DemoData {
+  const stored = localStorage.getItem(DEMO_DATA_STORAGE_KEY)
+  if (stored === null) return EMPTY_DEMO_DATA
+  const parsed: unknown = JSON.parse(stored)
+  if (!isDemoData(parsed)) {
+    throw new Error('Saved demo plans or records are invalid. Clear this site’s local storage to continue.')
+  }
+  return parsed
+}
+
+function mergeById<T extends { id: string }>(records: T[], localRecords: T[]): T[] {
+  const ids = new Set(records.map(record => record.id))
+  return [...records, ...localRecords.filter(record => !ids.has(record.id))]
 }
 
 async function hashPassword(password: string, salt: string): Promise<string> {
@@ -292,29 +352,125 @@ function AccountManagement({
   </section></main>
 }
 
-function Plans({ role, onBack }: { role: AccountRole; onBack: () => void }) {
+function Plans({
+  role,
+  demoData,
+  demoDataError,
+  onBack,
+  onSaveDemoData,
+  onAddMember,
+}: {
+  role: AccountRole
+  demoData: DemoData
+  demoDataError: string
+  onBack: () => void
+  onSaveDemoData: (data: DemoData) => void
+  onAddMember: (plan: MembershipPlan, fullName: string, paymentMethod: string) => void
+}) {
   const [plans, setPlans] = useState<MembershipPlan[]>([])
   const [loading, setLoading] = useState(true)
   const [warning, setWarning] = useState('')
+  const [editingPlanId, setEditingPlanId] = useState('')
+  const [editedPrice, setEditedPrice] = useState('')
+  const [addingMemberPlanId, setAddingMemberPlanId] = useState('')
+  const [memberName, setMemberName] = useState('')
+  const [paymentMethod, setPaymentMethod] = useState('CASH')
+  const [actionError, setActionError] = useState('')
+  const [actionMessage, setActionMessage] = useState('')
 
   useEffect(() => {
     fetchApi<MembershipPlan[]>('/plans')
       .then(setPlans)
       .catch((reason: unknown) => {
         setPlans(DEMO_PLANS)
-        setWarning(`${getErrorMessage(reason)}. Showing sample plans; changes are not saved.`)
+        setWarning(`${getErrorMessage(reason)}. Showing sample plans.`)
       })
       .finally(() => setLoading(false))
   }, [])
 
+  const displayedPlans = plans.map(plan => ({
+    ...plan,
+    price: demoData.planPrices[plan.id] ?? plan.price,
+  }))
+
+  const savePrice = (event: FormEvent<HTMLFormElement>, plan: MembershipPlan) => {
+    event.preventDefault()
+    const price = Number(editedPrice)
+    if (!Number.isFinite(price) || price <= 0) {
+      setActionError('Enter a price greater than zero.')
+      return
+    }
+    try {
+      onSaveDemoData({
+        ...demoData,
+        planPrices: { ...demoData.planPrices, [plan.id]: price },
+      })
+      setEditingPlanId('')
+      setActionError('')
+      setActionMessage(`${plan.type} price updated to ${formatCurrency(price)} in this browser.`)
+    } catch (reason: unknown) {
+      setActionError(getErrorMessage(reason))
+    }
+  }
+
+  const addMember = (event: FormEvent<HTMLFormElement>, plan: MembershipPlan) => {
+    event.preventDefault()
+    const fullName = memberName.trim()
+    if (fullName.length < 2) {
+      setActionError('Enter the member’s full name.')
+      return
+    }
+    try {
+      onAddMember(plan, fullName, paymentMethod)
+      setMemberName('')
+      setPaymentMethod('CASH')
+      setAddingMemberPlanId('')
+      setActionError('')
+      setActionMessage(`${fullName} was added to ${plan.type} with a ${paymentMethod} payment.`)
+    } catch (reason: unknown) {
+      setActionError(getErrorMessage(reason))
+    }
+  }
+
   return <main className="screen"><section className="panel wide-panel">
     <BackButton onClick={onBack} /><h2>PLAN MANAGEMENT</h2>
+    <p className="demo-notice">Plan price changes and new member/payment records are saved in this browser only; they are not sent to the backend.</p>
+    {demoDataError && <p role="alert">Could not load or save local demo data: {demoDataError}</p>}
     {loading && <p>Loading plans…</p>}
     {warning && <p role="status">Could not reach the API ({warning})</p>}
-    {!loading && <div className="plan-grid">{plans.map(plan => <article className="plan-card" key={plan.id}>
+    {actionError && <p role="alert">{actionError}</p>}
+    {actionMessage && <p role="status">{actionMessage}</p>}
+    {!loading && <div className="plan-grid">{displayedPlans.map(plan => <article className="plan-card" key={plan.id}>
       <h3>{plan.type}</h3><strong>{formatCurrency(plan.price)}</strong>
       <p>Full gym access • {plan.durationMonths} {plan.durationMonths === 1 ? 'month' : 'months'}</p>
-      {role === 'ADMIN' && <button>EDIT PLAN</button>}
+      {editingPlanId === plan.id && <form className="plan-action-form" onSubmit={event => savePrice(event, plan)}>
+        <label htmlFor={`price-${plan.id}`}>NEW PRICE</label>
+        <input id={`price-${plan.id}`} type="number" min="0.01" step="0.01" value={editedPrice} onChange={event => setEditedPrice(event.target.value)} required />
+        <button type="submit" disabled={Boolean(demoDataError)}>SAVE PRICE</button>
+        <button type="button" onClick={() => setEditingPlanId('')}>CANCEL</button>
+      </form>}
+      {role === 'ADMIN' && editingPlanId !== plan.id && <button onClick={() => {
+        setEditedPrice(String(plan.price))
+        setEditingPlanId(plan.id)
+        setActionError('')
+        setActionMessage('')
+      }}>EDIT PLAN</button>}
+      {role !== 'MAINTENANCE' && <button onClick={() => {
+        setAddingMemberPlanId(addingMemberPlanId === plan.id ? '' : plan.id)
+        setActionError('')
+        setActionMessage('')
+      }}>ADD MEMBER</button>}
+      {addingMemberPlanId === plan.id && <form className="plan-action-form" onSubmit={event => addMember(event, plan)}>
+        <label htmlFor={`member-${plan.id}`}>MEMBER NAME</label>
+        <input id={`member-${plan.id}`} value={memberName} onChange={event => setMemberName(event.target.value)} autoComplete="name" required />
+        <label htmlFor={`method-${plan.id}`}>PAYMENT METHOD</label>
+        <select id={`method-${plan.id}`} value={paymentMethod} onChange={event => setPaymentMethod(event.target.value)}>
+          <option value="CASH">Cash</option>
+          <option value="CARD">Card</option>
+          <option value="GCASH">GCash</option>
+        </select>
+        <button type="submit" disabled={Boolean(demoDataError)}>ADD MEMBER</button>
+      </form>}
     </article>)}</div>}
   </section></main>
 }
@@ -361,7 +517,15 @@ function Maintenance({ onBack }: { onBack: () => void }) {
   </section></main>
 }
 
-function Records({ role, onBack }: { role: AccountRole; onBack: () => void }) {
+function Records({
+  role,
+  demoData,
+  onBack,
+}: {
+  role: AccountRole
+  demoData: DemoData
+  onBack: () => void
+}) {
   const [view, setView] = useState<RecordView>('main')
   const [members, setMembers] = useState<Member[]>([])
   const [payments, setPayments] = useState<Payment[]>([])
@@ -381,17 +545,17 @@ function Records({ role, onBack }: { role: AccountRole; onBack: () => void }) {
       .then(([membersResult, paymentsResult]) => {
         const unavailable: string[] = []
         if (membersResult.status === 'fulfilled') {
-          setMembers(membersResult.value)
+          setMembers(mergeById(membersResult.value, demoData.addedMembers))
         } else {
-          setMembers(DEMO_MEMBERS)
+          setMembers(mergeById(DEMO_MEMBERS, demoData.addedMembers))
           unavailable.push(`members (${getErrorMessage(membersResult.reason)})`)
         }
         if (role !== 'ADMIN') {
           setPayments([])
         } else if (paymentsResult.status === 'fulfilled') {
-          setPayments(paymentsResult.value)
+          setPayments(mergeById(paymentsResult.value, demoData.addedPayments))
         } else {
-          setPayments(DEMO_PAYMENTS)
+          setPayments(mergeById(DEMO_PAYMENTS, demoData.addedPayments))
           unavailable.push(`payments (${getErrorMessage(paymentsResult.reason)})`)
         }
         if (unavailable.length > 0) {
@@ -399,7 +563,7 @@ function Records({ role, onBack }: { role: AccountRole; onBack: () => void }) {
         }
       })
       .finally(() => setLoading(false))
-  }, [role])
+  }, [role, demoData.addedMembers, demoData.addedPayments])
 
   const paidTotal = payments
     .filter(payment => payment.status === 'PAID')
@@ -426,6 +590,8 @@ export default function App() {
   const [session, setSession] = useState<Session | null>(null)
   const [accounts, setAccounts] = useState<Account[]>([])
   const [accountStorageError, setAccountStorageError] = useState('')
+  const [demoData, setDemoData] = useState<DemoData>(EMPTY_DEMO_DATA)
+  const [demoDataError, setDemoDataError] = useState('')
 
   useEffect(() => {
     try {
@@ -434,6 +600,56 @@ export default function App() {
       setAccountStorageError(getErrorMessage(reason))
     }
   }, [])
+
+  useEffect(() => {
+    try {
+      setDemoData(readStoredDemoData())
+    } catch (reason: unknown) {
+      setDemoDataError(getErrorMessage(reason))
+    }
+  }, [])
+
+  const saveDemoData = (updatedData: DemoData) => {
+    if (demoDataError) throw new Error(demoDataError)
+    try {
+      localStorage.setItem(DEMO_DATA_STORAGE_KEY, JSON.stringify(updatedData))
+    } catch (reason: unknown) {
+      const message = getErrorMessage(reason)
+      setDemoDataError(message)
+      throw new Error(`Could not save local demo data: ${message}`)
+    }
+    setDemoData(updatedData)
+  }
+
+  const addMember = (plan: MembershipPlan, fullName: string, paymentMethod: string) => {
+    const highestMemberNumber = [...DEMO_MEMBERS, ...demoData.addedMembers].reduce((highest, member) => {
+      const number = /^M(\d+)$/.exec(member.id)
+      return number ? Math.max(highest, Number(number[1])) : highest
+    }, 1000)
+    const id = `M${highestMemberNumber + 1}`
+    const member: Member = {
+      id,
+      fullName,
+      role: 'MEMBER',
+      membershipPlanId: plan.id,
+      membershipPlanName: plan.name,
+    }
+    const payment: Payment = {
+      id: `DEMO-${id}-${Date.now()}`,
+      memberId: id,
+      memberName: fullName,
+      planName: plan.name,
+      paymentMethod,
+      amount: plan.price,
+      status: 'PAID',
+      createdAt: new Date().toISOString(),
+    }
+    saveDemoData({
+      ...demoData,
+      addedMembers: [...demoData.addedMembers, member],
+      addedPayments: [...demoData.addedPayments, payment],
+    })
+  }
 
   const createAccount = async (username: string, password: string, role: Account['role']) => {
     if (accountStorageError) throw new Error(accountStorageError)
@@ -471,10 +687,17 @@ export default function App() {
   if (screen === 'accounts' && session.role !== 'ADMIN') {
     return <Home session={session} navigate={setScreen} onLogout={logout} />
   }
-  if (screen === 'plans') return <Plans role={session.role} onBack={() => setScreen('home')} />
+  if (screen === 'plans') return <Plans
+    role={session.role}
+    demoData={demoData}
+    demoDataError={demoDataError}
+    onBack={() => setScreen('home')}
+    onSaveDemoData={saveDemoData}
+    onAddMember={addMember}
+  />
   if (screen === 'camera') return <Camera onBack={() => setScreen('home')} />
   if (screen === 'maintenance') return <Maintenance onBack={() => setScreen('home')} />
-  if (screen === 'records') return <Records role={session.role} onBack={() => setScreen('home')} />
+  if (screen === 'records') return <Records role={session.role} demoData={demoData} onBack={() => setScreen('home')} />
   if (screen === 'accounts') return <AccountManagement
     accounts={accounts}
     storageError={accountStorageError}
